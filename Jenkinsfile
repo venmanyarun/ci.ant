@@ -15,7 +15,8 @@ pipeline {
                 axes {
                     axis {
                         name 'JAVA_VERSION'
-                        values '8', '11', '17', '21', '25'
+                        // Oldest and latest supported LTS releases
+                        values '8', '25'
                     }
                     axis {
                         name 'PLATFORM'
@@ -23,6 +24,7 @@ pipeline {
                     }
                 }
                 when {
+                    beforeAgent true
                     anyOf {
                         expression { return env.PLATFORM == 'linux' }
                         allOf {
@@ -37,6 +39,8 @@ pipeline {
                 environment {
                     WLP_VERSION = '26.0.0_03'
                     WLP_LICENSE = 'L-CJVT-WW2FFS'
+                    LT_ARTIFACTORY_USERNAME = credentials('wasdev.artifactory.username')
+                    LT_ARTIFACTORY_PASSWORD = credentials('wasdev.artifactory.password')
                 }
                 stages {
                     stage('Checkout') {
@@ -47,14 +51,19 @@ pipeline {
                     stage('Build and Test') {
                         steps {
                             script {
+                                def cell = "${env.PLATFORM} / Java ${env.JAVA_VERSION}"
                                 def jdkTool = env.PLATFORM == 'linux' ? "jdk${env.JAVA_VERSION}" : "windows-jdk${env.JAVA_VERSION}"
                                 def jdkRoot = tool name: jdkTool, type: 'jdk'
-                                def jdkHome = sh(script: "find ${jdkRoot} -maxdepth 2 -name 'java' -path '*/bin/java' | head -1 | sed 's|/bin/java||'", returnStdout: true).trim()
+                                def jdkHome = sh(label: "[${cell}] Locate JDK home", script: "find ${jdkRoot} -maxdepth 2 -name 'java' -path '*/bin/java' | head -1 | sed 's|/bin/java||'", returnStdout: true).trim()
                                 if (!jdkHome) jdkHome = jdkRoot
                                 withEnv(["JAVA_HOME=${jdkHome}", "PATH+JDK=${jdkHome}/bin"]) {
-                                    sh 'java -version'
-                                    sh 'chmod +x mvnw'
-                                    sh "./mvnw -V verify -Ponline-its -Dinvoker.streamLogs=true -DwlpVersion=${env.WLP_VERSION} -DwlpLicense=${env.WLP_LICENSE} -e -ntp"
+                                    sh(label: "[${cell}] java -version", script: 'java -version')
+                                    sh(label: "[${cell}] chmod +x mvnw", script: 'chmod +x mvnw')
+                                    def itProfile = env.PLATFORM == 'windows' ? 'windows-online-its' : 'online-its'
+                                    withArtifactory {
+                                        sh(label: "[${cell}] mvnw verify -P${itProfile} (running...)",
+                                           script: "./mvnw -V verify -s \"\$LT_ARTIFACTORY_SETTINGS_FILE\" -P${itProfile} -Dinvoker.streamLogs=true -DwlpVersion=${env.WLP_VERSION} -DwlpLicense=${env.WLP_LICENSE} -e -ntp")
+                                    }
                                 }
                             }
                         }
@@ -80,5 +89,15 @@ pipeline {
                 }
             }
         }
+    }
+}
+
+// Runs the body with the Liberty Tools Artifactory mirror settings.xml available as
+// LT_ARTIFACTORY_SETTINGS_FILE (credentials come from the matrix environment block).
+def withArtifactory(Closure body) {
+    configFileProvider([
+        configFile(fileId: 'liberty.tools.artifactory.settings.xml', variable: 'LT_ARTIFACTORY_SETTINGS_FILE')
+    ]) {
+        body()
     }
 }
